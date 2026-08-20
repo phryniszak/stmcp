@@ -1,0 +1,12 @@
+# Real GDB/MI (--interpreter=mi2) output captured live in this session against
+# /home/pawel/st/stm32cubeclt_1.22.0/GNU-tools-for-STM32/bin/arm-none-eabi-gdb,
+# plus a few synthetic lines to exercise tuple/list/async grammar not naturally
+# produced without hardware attached. Lines starting with '#' are comments.
+~"GNU gdb (GNU Tools for STM32 14.3.rel1.20251027-0700) 15.2.90.20241229-git\n"
+&"/dev/null: Invalid argument.\n"
+=thread-group-added,id="i1"
+1^done
+2^done,value="2"
+3^error,msg="No symbol table is loaded.  Use the \"file\" command."
+4^exit
+(gdb)
