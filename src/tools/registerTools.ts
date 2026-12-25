@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StmcpError, withErrorHandling } from "../errors.js";
 import { ensureSafeExpression } from "./guards.js";
 import { toHex } from "../util.js";
+import { AFFECTS_TARGET, READ_ONLY } from "./common.js";
 import type { ToolDeps } from "./context.js";
 import type { DebugSession } from "../session/debugSession.js";
 
@@ -83,6 +84,7 @@ export function registerRegisterTools(server: McpServer, deps: ToolDeps): void {
     "register_read",
     {
       title: "Read core registers",
+      annotations: READ_ONLY,
       description: "Reads named core registers (default: all general-purpose + sp/lr/pc/xpsr) via gdb MI.",
       inputSchema: {
         sessionId: z.string(),
@@ -107,6 +109,7 @@ export function registerRegisterTools(server: McpServer, deps: ToolDeps): void {
     "register_write",
     {
       title: "Write a core register",
+      annotations: AFFECTS_TARGET,
       description: "Writes a value to a named core register via gdb's `-gdb-set $<register>=<value>`.",
       inputSchema: {
         sessionId: z.string(),
@@ -129,6 +132,7 @@ export function registerRegisterTools(server: McpServer, deps: ToolDeps): void {
     "read_fault_registers",
     {
       title: "Read Cortex-M fault registers",
+      annotations: READ_ONLY,
       description:
         "One-call dump of Cortex-M SCB fault registers (CFSR/HFSR/MMFAR/BFAR/SHCSR/CPUID/ICSR) plus PC/SP/LR, " +
         "with CFSR/HFSR bits decoded to flag names. Raw evidence only — no root-cause interpretation.",

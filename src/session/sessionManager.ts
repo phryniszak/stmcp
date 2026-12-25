@@ -15,6 +15,10 @@ import { quoteMiArg } from "../util.js";
 export class SessionManager {
   private readonly sessions = new Map<string, DebugSession>();
   private readonly config: Config;
+  /** Every child process that may still run, also while connecting or disconnecting. */
+  private readonly children = new Set<GdbServerProcess | GdbMiClient>();
+  private connecting = 0;
+  private closed = false;
 
   constructor(config: Config) {
     this.config = config;
@@ -43,15 +47,29 @@ export class SessionManager {
     return undefined;
   }
 
+  get isConnecting(): boolean {
+    return this.connecting > 0;
+  }
+
   async create(opts: ConnectOptions): Promise<DebugSession> {
-    if (this.sessions.size >= this.config.maxSessions) {
+    if (this.closed) throw new StmcpError("DISCONNECTED", "the server is shutting down");
+    // Sessions still being opened count too, or two calls at once could exceed the limit.
+    if (this.sessions.size + this.connecting >= this.config.maxSessions) {
       throw new StmcpError(
         "SESSION_LIMIT_EXCEEDED",
         `at the configured session limit (${this.config.maxSessions}). Disconnect an existing session first.`,
         { existingSessionIds: [...this.sessions.keys()] }
       );
     }
+    this.connecting++;
+    try {
+      return await this.connect(opts);
+    } finally {
+      this.connecting--;
+    }
+  }
 
+  private async connect(opts: ConnectOptions): Promise<DebugSession> {
     const gdbServerPath = requireToolPath(this.config.tools.gdbServer, "ST-LINK_gdbserver");
     const armGdbPath = requireToolPath(this.config.tools.armGdb, "arm-none-eabi-gdb");
     const cliDir = programmerCliDir(this.config);
@@ -68,23 +86,25 @@ export class SessionManager {
       readyTimeoutMs: this.config.gdbServerReadyTimeoutMs,
     });
 
+    this.children.add(gdbServer);
     try {
       await gdbServer.start();
     } catch (err) {
       // start() can reject on a readiness timeout while the child process is still alive
       // (e.g. no probe attached) — make sure it doesn't leak.
-      await gdbServer.stop(0).catch(() => {});
+      await this.stopChild(gdbServer, 0);
       throw err;
     }
 
     const gdbMi = new GdbMiClient({ gdbPath: armGdbPath });
+    this.children.add(gdbMi);
     try {
       await gdbMi.start();
       await gdbMi.sendCommand(`-file-exec-and-symbols ${quoteMiArg(opts.elfPath)}`);
       await gdbMi.sendCommand(`-target-select extended-remote localhost:${port}`, { timeoutMs: 15000 });
     } catch (err) {
-      await gdbMi.stop().catch(() => {});
-      await gdbServer.stop().catch(() => {});
+      await this.stopChild(gdbMi);
+      await this.stopChild(gdbServer);
       throw err;
     }
 
@@ -106,20 +126,30 @@ export class SessionManager {
     const session = this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(id);
-    await session.destroy();
+    // gdb owns the connection to the server, so it goes first.
+    await this.stopChild(session.gdbMi);
+    await this.stopChild(session.gdbServer);
     log.info("debug session destroyed", { id });
   }
 
+  private async stopChild(child: GdbServerProcess | GdbMiClient, graceMs?: number): Promise<void> {
+    await child.stop(graceMs).catch(() => {});
+    this.children.delete(child);
+  }
+
   async shutdownAll(overallTimeoutMs = 5000): Promise<void> {
+    this.closed = true;
     const ids = [...this.sessions.keys()];
-    const timeout = new Promise<void>((resolve) => setTimeout(resolve, overallTimeoutMs));
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => (timer = setTimeout(resolve, overallTimeoutMs)));
     await Promise.race([Promise.allSettled(ids.map((id) => this.destroy(id))), timeout]);
-    // Anything still tracked after the timeout gets a hard, synchronous-ish kill sweep.
-    for (const id of this.sessions.keys()) {
-      const s = this.sessions.get(id);
-      this.sessions.delete(id);
-      s?.gdbMi.stop(0).catch(() => {});
-      s?.gdbServer.stop(0).catch(() => {});
-    }
+    clearTimeout(timer);
+    this.killAll();
+  }
+
+  /** Synchronous, for the process 'exit' handler: kills whatever is still running. */
+  killAll(): void {
+    for (const child of this.children) child.kill();
+    this.children.clear();
   }
 }

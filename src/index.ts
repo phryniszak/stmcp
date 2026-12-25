@@ -9,6 +9,7 @@ import { resolveConfig } from "./config.js";
 import { SessionManager } from "./session/sessionManager.js";
 import { registerAllTools } from "./tools/index.js";
 import { runDoctor } from "./doctor.js";
+import { flashFinished } from "./process/programmerCli.js";
 import { log } from "./logging.js";
 
 async function serve(): Promise<void> {
@@ -25,28 +26,18 @@ async function serve(): Promise<void> {
     log.info(`received ${signal}, shutting down`);
     try {
       await sessions.shutdownAll();
+      await flashFinished();
     } finally {
       process.exit(0);
     }
   };
-  process.on("SIGINT", () => void shutdown("SIGINT"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("exit", () => {
-    // Synchronous best-effort safety net: async work cannot run in an 'exit' handler, so this
-    // directly SIGKILLs anything still tracked rather than awaiting graceful shutdown.
-    for (const session of sessions.list()) {
-      try {
-        if (session.gdbMi.pid) process.kill(session.gdbMi.pid, "SIGKILL");
-      } catch {
-        // already gone
-      }
-      try {
-        if (session.gdbServer.pid) process.kill(session.gdbServer.pid, "SIGKILL");
-      } catch {
-        // already gone
-      }
-    }
-  });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void shutdown(signal));
+  // If the client is gone, however it ended, nobody can use the sessions any more. Without this the
+  // server and ST-LINK_gdbserver would keep running and hold the probe.
+  process.stdin.on("end", () => void shutdown("end of input"));
+  process.stdin.on("close", () => void shutdown("end of input"));
+  // Safety net: async work can't run in an 'exit' handler, so this kills anything still running.
+  process.on("exit", () => sessions.killAll());
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

@@ -58,10 +58,4 @@ export class DebugSession {
       connected: this.gdbMi.pid !== undefined,
     };
   }
-
-  async destroy(): Promise<void> {
-    // gdb owns the extended-remote connection; tear it down first, then the server it was talking to.
-    await this.gdbMi.stop();
-    await this.gdbServer.stop();
-  }
 }

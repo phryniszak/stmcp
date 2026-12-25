@@ -1,19 +1,10 @@
 /** Security/safety guards. Called at the top of the relevant tool handler, before any
  * child-process/hardware interaction — pure functions, unit-testable without hardware. */
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { extname, resolve as resolvePath } from "node:path";
 import { StmcpError } from "../errors.js";
 import { parseAddress } from "../util.js";
 import type { SecurityConfig, FlashRange } from "../config.js";
-
-export function ensureFlashEraseAllowed(security: SecurityConfig): void {
-  if (!security.allowFlashErase) {
-    throw new StmcpError(
-      "PERMISSION_DENIED",
-      "flash erase is disabled. Set STMCP_ALLOW_FLASH_ERASE=1 to allow it — this is a destructive operation."
-    );
-  }
-}
 
 /** Refuses gdb's $_shell() function, which runs a command on this PC. gdb has no usable shell here
  * anyway (see gdbMiClient.ts); this gives a clear error instead of a strange exit code. */
@@ -63,12 +54,12 @@ export function ensureMemoryWriteAllowed(
 
 /** Validates a file path argument (ELF/bin for flash or debug_connect): must exist, be within
  * size limits, and — if an allowlist is configured — be under one of its roots. Returns the
- * resolved absolute path. */
+ * absolute path with symlinks resolved, so the file that was checked is the one that is used. */
 export function resolveAllowedFilePath(security: SecurityConfig, inputPath: string): string {
-  const abs = resolvePath(inputPath);
-  if (!existsSync(abs)) {
+  if (!existsSync(resolvePath(inputPath))) {
     throw new StmcpError("NOT_FOUND", `file does not exist: ${inputPath}`);
   }
+  const abs = realpathSync(resolvePath(inputPath));
   const stat = statSync(abs);
   if (!stat.isFile()) {
     throw new StmcpError("INVALID_PARAMS", `not a regular file: ${inputPath}`);
@@ -79,11 +70,39 @@ export function resolveAllowedFilePath(security: SecurityConfig, inputPath: stri
     });
   }
   if (security.allowedFilePaths.length > 0) {
-    const real = realpathSync(abs);
-    const allowed = security.allowedFilePaths.some((root) => real === root || real.startsWith(root.endsWith("/") ? root : root + "/"));
+    const allowed = security.allowedFilePaths.some((entry) => {
+      const full = resolvePath(entry);
+      const root = existsSync(full) ? realpathSync(full) : full;
+      return abs === root || abs.startsWith(root.endsWith("/") ? root : root + "/");
+    });
     if (!allowed) {
       throw new StmcpError("PERMISSION_DENIED", `file is outside the configured allowlist (STMCP_ALLOWED_FILE_PATHS): ${inputPath}`);
     }
   }
   return abs;
+}
+
+/** File types STM32_Programmer_CLI can program. Anything else is not firmware. */
+const FIRMWARE_EXTENSIONS = [".elf", ".axf", ".out", ".hex", ".srec", ".s19", ".bin", ".binary"];
+
+export function ensureFirmwareFile(path: string): void {
+  if (!FIRMWARE_EXTENSIONS.includes(extname(path).toLowerCase())) {
+    throw new StmcpError("INVALID_PARAMS", `not a firmware file (${FIRMWARE_EXTENSIONS.join(", ")}): ${path}`);
+  }
+}
+
+export function isRawBinary(path: string): boolean {
+  return [".bin", ".binary"].includes(extname(path).toLowerCase());
+}
+
+/** Build systems don't always give ELF files an extension, so this looks at the content. */
+export function ensureElfFile(path: string): void {
+  const head = Buffer.alloc(4);
+  const fd = openSync(path, "r");
+  try {
+    readSync(fd, head, 0, 4, 0);
+  } finally {
+    closeSync(fd);
+  }
+  if (head.toString("latin1") !== "\x7fELF") throw new StmcpError("INVALID_PARAMS", `not an ELF file: ${path}`);
 }

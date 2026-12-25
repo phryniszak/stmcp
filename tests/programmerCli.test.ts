@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync } from "node:fs";
+import { resolveConfig } from "../src/config.js";
 import { parseProbeList, listProbes, stripAnsi } from "../src/process/programmerCli.js";
 
 // Real (ANSI-colored) --list output captured live in this session with one ST-LINK-V3SET attached.
@@ -61,10 +61,8 @@ describe("stripAnsi / parseProbeList against real captured output", () => {
   });
 });
 
-const PROGRAMMER_CLI_PATH =
-  process.env.STMCP_PROGRAMMER_CLI_PATH ??
-  "/home/pawel/st/stm32cubeclt_1.22.0/STM32CubeProgrammer/bin/STM32_Programmer_CLI";
-const hasCli = existsSync(PROGRAMMER_CLI_PATH);
+const PROGRAMMER_CLI_PATH = resolveConfig().tools.programmerCli.path ?? "";
+const hasCli = PROGRAMMER_CLI_PATH !== "";
 
 describe.runIf(hasCli)("listProbes — real STM32_Programmer_CLI invocation", () => {
   it("runs --list against the real CLI and returns a well-formed (possibly empty) array", async () => {

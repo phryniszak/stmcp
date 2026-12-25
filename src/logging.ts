@@ -6,7 +6,8 @@ export type LogLevel = "error" | "warn" | "info" | "debug";
 
 const LEVELS: Record<LogLevel, number> = { error: 0, warn: 1, info: 2, debug: 3 };
 
-let currentLevel: LogLevel = (process.env.STMCP_LOG_LEVEL as LogLevel) ?? "info";
+const envLevel = process.env.STMCP_LOG_LEVEL ?? "";
+let currentLevel: LogLevel = Object.hasOwn(LEVELS, envLevel) ? (envLevel as LogLevel) : "info";
 let logFile: string | undefined = process.env.STMCP_LOG_FILE;
 
 export function configureLogging(opts: { level?: LogLevel; file?: string }): void {

@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StmcpError, withErrorHandling } from "../errors.js";
 import { ensureMemoryWriteAllowed, ensureSafeExpression } from "./guards.js";
 import { quoteMiArg, toHex } from "../util.js";
+import { AFFECTS_TARGET, READ_ONLY } from "./common.js";
 import type { ToolDeps } from "./context.js";
 import type { DebugSession } from "../session/debugSession.js";
 
@@ -23,6 +24,7 @@ export function registerMemoryTools(server: McpServer, deps: ToolDeps): void {
     "memory_read",
     {
       title: "Read memory",
+      annotations: READ_ONLY,
       description: "Reads raw bytes from target memory at an address or symbol-address expression (e.g. '&my_global').",
       inputSchema: {
         sessionId: z.string(),
@@ -45,6 +47,7 @@ export function registerMemoryTools(server: McpServer, deps: ToolDeps): void {
     "memory_write",
     {
       title: "Write memory",
+      annotations: AFFECTS_TARGET,
       description:
         "Writes raw bytes to target RAM/registers at an address. Blocked for flash and the flash controller registers " +
         "(use flash_standalone / flash_load_in_session for flash) unless STMCP_ALLOW_FLASH_ADDRESS_WRITE is set.",

@@ -67,10 +67,9 @@ node dist/index.js doctor --json
 | `STMCP_GDBSERVER_READY_TIMEOUT_MS` | `8000` | How long to wait for "Waiting for debugger connection..." |
 | `STMCP_LOG_LEVEL` | `info` | `error` \| `warn` \| `info` \| `debug` |
 | `STMCP_LOG_FILE` | — | Optional log file (stderr always used regardless — stdout is reserved for MCP framing) |
-| `STMCP_ALLOW_FLASH_ERASE` | `false` | Enables the erase path |
 | `STMCP_ALLOW_MEMORY_WRITE` | `true` | Enables `memory_write` |
 | `STMCP_ALLOW_FLASH_ADDRESS_WRITE` | `false` | Allows `memory_write` to target the flash address window and the flash controller registers (normally blocked — use the flash tools instead) |
-| `STMCP_ALLOWED_FILE_PATHS` | (unrestricted) | Comma-separated allowlist roots for ELF/bin file arguments |
+| `STMCP_ALLOWED_FILE_PATHS` | (unrestricted) | Comma-separated folders that ELF/bin file arguments must be in. Without it any firmware file on the PC can be used (other file types are always refused) |
 | `STMCP_MAX_FILE_SIZE_BYTES` | `16777216` | Max size for file arguments |
 | `STMCP_FLASH_RANGE_START` / `STMCP_FLASH_RANGE_END` | `0x08000000` / `0x08020000` | Flash address window for the write guard (default: 128KB, STM32G431CB) |
 | `STMCP_FLASH_REGS_START` / `STMCP_FLASH_REGS_END` | `0x40022000` / `0x40022400` | Flash controller registers for the write guard (default: STM32G4; set them for other families) |
@@ -160,5 +159,5 @@ Then, via the inspector or an MCP client:
 9. `flash_standalone { file, reset: "hard", run: true }` with no session open.
 10. Negative test: open a session, then call `flash_standalone` on the same serial → expect `DEVICE_BUSY`.
 
-**Note:** `debug_connect` halts the target's CPU. Don't attach to a board that's actively driving
-actuators/outputs in a way where an unplanned halt would be unsafe, without first confirming that's OK.
+**Note:** `debug_connect` resets the target and halts its CPU at the reset handler. Don't connect to a board
+that's actively driving actuators/outputs in a way where that would be unsafe, without first confirming that's OK.

@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { withErrorHandling } from "../errors.js";
 import { ensureSafeExpression } from "./guards.js";
 import { quoteMiArg } from "../util.js";
+import { READ_ONLY } from "./common.js";
 import type { ToolDeps } from "./context.js";
 
 export function registerEvalTools(server: McpServer, deps: ToolDeps): void {
@@ -10,6 +11,7 @@ export function registerEvalTools(server: McpServer, deps: ToolDeps): void {
     "evaluate_expression",
     {
       title: "Evaluate an expression",
+      annotations: READ_ONLY,
       description:
         "Symbol-aware expression evaluation in the current frame via gdb's -data-evaluate-expression — reads " +
         "globals/locals by name, struct/array member access, pointer dereference, arithmetic, etc. Read-only: assignments and calls to target functions are refused; " +

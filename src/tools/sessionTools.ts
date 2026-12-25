@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { withErrorHandling } from "../errors.js";
-import { resolveAllowedFilePath } from "./guards.js";
+import { ensureElfFile, resolveAllowedFilePath } from "./guards.js";
+import { AFFECTS_TARGET, READ_ONLY, frequencySchema, serialSchema } from "./common.js";
 import type { ToolDeps } from "./context.js";
 
 export function registerSessionTools(server: McpServer, deps: ToolDeps): void {
@@ -9,16 +10,19 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps): void {
     "debug_connect",
     {
       title: "Connect a debug session",
+      annotations: AFFECTS_TARGET,
       description:
-        "Starts a debug session: spawns ST-LINK_gdbserver and arm-none-eabi-gdb (MI2), loads ELF symbols, and connects via `target extended-remote`.",
+        "Starts a debug session: spawns ST-LINK_gdbserver and arm-none-eabi-gdb (MI2), loads ELF symbols, and connects via `target extended-remote`. " +
+        "RESETS and halts the CPU: a board that drives a motor or holds a load lets go of it, and the firmware loses its state. " +
+        "Ask the user first if that could be unsafe.",
       inputSchema: {
         elfPath: z.string().describe("Path to the .elf file with debug symbols to load"),
-        device: z.string().optional().describe(`MCU device, e.g. STM32G431CBTx (default: ${deps.config.defaultDevice})`),
+        device: z.string().optional().describe(`MCU device, only shown in the session status (default: ${deps.config.defaultDevice})`),
         interface: z.enum(["swd", "jtag"]).optional().describe(`default: ${deps.config.defaultInterface}`),
-        serial: z.string().optional().describe("ST-LINK serial number; omit to auto-select if exactly one probe is attached"),
-        frequencyKhz: z.number().optional().describe(`SWD/JTAG frequency in kHz (default: ${deps.config.defaultFrequencyKhz})`),
-        apId: z.number().optional().describe("Access port ID, for multi-core devices (default: 0)"),
-        haltOnConnect: z.boolean().optional().describe("Keep the core halted after connecting (default: true)"),
+        serial: serialSchema.optional().describe("ST-LINK serial number; omit to auto-select if exactly one probe is attached"),
+        frequencyKhz: frequencySchema.optional().describe(`SWD/JTAG frequency in kHz (default: ${deps.config.defaultFrequencyKhz})`),
+        apId: z.number().int().nonnegative().optional().describe("Access port ID, for multi-core devices (default: 0)"),
+        haltOnConnect: z.boolean().optional().describe("Keep the core halted at the reset handler (default: true). With false the firmware starts again from reset."),
       },
     },
     withErrorHandling(
@@ -32,6 +36,7 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps): void {
         haltOnConnect?: boolean;
       }) => {
         const elfPath = resolveAllowedFilePath(deps.config.security, args.elfPath);
+        ensureElfFile(elfPath);
         const session = await deps.sessions.create({ ...args, elfPath });
 
         if (args.haltOnConnect === false) {
@@ -49,6 +54,7 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps): void {
     "debug_disconnect",
     {
       title: "Disconnect a debug session",
+      annotations: AFFECTS_TARGET,
       description: "Cleanly tears down a debug session's gdb and ST-LINK_gdbserver child processes.",
       inputSchema: { sessionId: z.string() },
     },
@@ -62,6 +68,7 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps): void {
     "debug_session_status",
     {
       title: "Debug session status",
+      annotations: READ_ONLY,
       description: "Reports the status of one debug session (by id), or lists all active sessions if id is omitted.",
       inputSchema: { sessionId: z.string().optional() },
     },

@@ -206,6 +206,11 @@ export class GdbMiClient extends EventEmitter {
     }
   }
 
+  /** Immediate, synchronous kill for process exit. Does nothing if it is gone already. */
+  kill(): void {
+    if (this.proc?.pid) this.proc.kill("SIGKILL");
+  }
+
   /** Graceful shutdown: -gdb-exit, then SIGTERM/SIGKILL escalation. Idempotent. */
   async stop(graceMs = 3000): Promise<void> {
     const proc = this.proc;

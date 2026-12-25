@@ -1,7 +1,8 @@
 /** The real tool handlers and the real arm-none-eabi-gdb against a fake gdbserver: no hardware
  * needed. Skips if gdb isn't installed. */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spawn } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,18 @@ import { SessionManager } from "../src/session/sessionManager.js";
 import { registerAllTools } from "../src/tools/index.js";
 
 const FAKE_GDBSERVER = fileURLToPath(new URL("./fixtures/fake-gdbserver.mjs", import.meta.url));
+const FAKE_CLI = fileURLToPath(new URL("./fixtures/fake-programmer-cli.mjs", import.meta.url));
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const base = resolveConfig();
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** The smallest file gdb accepts as an ARM executable: an ELF header and one program header. */
 function minimalElf(): Buffer {
@@ -52,8 +64,8 @@ describe.runIf(base.tools.armGdb.path)("tools against a fake target", () => {
     Object.assign(process.env, env);
     const config: Config = {
       ...base,
-      tools: { ...base.tools, gdbServer: { path: FAKE_GDBSERVER, source: "override" }, programmerCli: { path: FAKE_GDBSERVER, source: "override" } },
-      security: { allowFlashErase: false, allowMemoryWrite: true, allowFlashAddressWrite: false, allowedFilePaths: [], maxFileSizeBytes: 1 << 24, ...security },
+      tools: { ...base.tools, gdbServer: { path: FAKE_GDBSERVER, source: "override" }, programmerCli: { path: FAKE_CLI, source: "override" } },
+      security: { allowMemoryWrite: true, allowFlashAddressWrite: false, allowedFilePaths: [], maxFileSizeBytes: 1 << 24, ...security },
       flashRange: { start: 0x08000000, end: 0x08020000 },
       flashRegsRange: { start: 0x40022000, end: 0x40022400 },
     };
@@ -209,6 +221,109 @@ describe.runIf(base.tools.armGdb.path)("tools against a fake target", () => {
       await connect({ FAKE_GDBSERVER_STOP_AT_ONCE: "1" });
       for (let i = 0; i < 10; i++) expect((await call("debug_run", { waitForStopMs: 1000 })).data.status).toBe("stopped");
     }, 15000);
+  });
+
+  describe("flash_standalone", () => {
+    const cliCalls = () => packets(/^CLI /).map((l) => JSON.parse(l.slice(4)) as string[]);
+    beforeEach(async () => {
+      await connect();
+      await call("debug_disconnect", {});
+    });
+
+    it("refuses an address or serial that could be another option", async () => {
+      copyFileSync(join(dir, "fw.elf"), join(dir, "fw.bin"));
+      for (const args of [{ address: "-rdu" }, { address: "134217728" }, { serial: "1 mode=UR" }, { frequencyKhz: -1 }]) {
+        expect((await flashFile("fw.bin", args)).isError, JSON.stringify(args)).toBe(true);
+      }
+      expect(cliCalls()).toEqual([]);
+    });
+
+    it("passes the address only for raw binaries", async () => {
+      copyFileSync(join(dir, "fw.elf"), join(dir, "fw.bin"));
+      await flashFile("fw.bin", { address: "0x08004000" });
+      await flashFile("fw.elf", { address: "0x08004000" });
+      expect(cliCalls().map((c) => c.includes("0x08004000"))).toEqual([true, false]);
+    });
+
+    it("refuses files that are not firmware", async () => {
+      writeFileSync(join(dir, "secret.txt"), "x");
+      expect((await flashFile("secret.txt")).text).toMatch(/not a firmware file/);
+      expect(cliCalls()).toEqual([]);
+    });
+
+    it("starts the firmware by reset, and with --start only if there is none", async () => {
+      await flashFile("fw.elf");
+      await flashFile("fw.elf", { reset: "none" });
+      await flashFile("fw.elf", { reset: "none", run: false });
+      expect(cliCalls().map((c) => c.filter((a) => /^--start$|rst$/i.test(a)))).toEqual([["-hardRst"], ["--start"], []]);
+    });
+
+    it("takes errors from the output, not from the file name", async () => {
+      copyFileSync(join(dir, "fw.elf"), join(dir, "error_handler.elf"));
+      expect((await flashFile("error_handler.elf")).isError).toBe(false);
+      process.env.FAKE_GDBSERVER_CLI_ERROR = "1";
+      expect((await flashFile("fw.elf")).text).toMatch(/TARGET_ERROR/);
+    });
+
+    const flashFile = (name: string, args: Record<string, unknown> = {}) => call("flash_standalone", { file: join(dir, name), ...args });
+  });
+
+  describe("sessions", () => {
+    it("keeps the limit when two connects come at once", async () => {
+      await connect();
+      await call("debug_disconnect", {});
+      const elfPath = join(dir, "fw.elf");
+      const results = await Promise.all([call("debug_connect", { elfPath }), call("debug_connect", { elfPath })]);
+      expect(results.map((r) => r.isError).sort()).toEqual([false, true]);
+      expect(results.find((r) => r.isError)!.text).toMatch(/SESSION_LIMIT_EXCEEDED/);
+    });
+
+    it("frees the place again when connecting fails", async () => {
+      await connect();
+      await call("debug_disconnect", {});
+      writeFileSync(join(dir, "bad.elf"), "\x7fELF broken");
+      expect((await call("debug_connect", { elfPath: join(dir, "bad.elf") })).isError).toBe(true);
+      expect((await call("debug_connect", { elfPath: join(dir, "fw.elf") })).isError).toBe(false);
+    });
+
+    it.each([["after connecting", true], ["while connecting", false]])(
+      "ends the server and its child processes when the client is gone, %s",
+      async (_when, waitForConnect) => {
+        const server = spawn(process.execPath, ["--import", "tsx", "src/index.ts"], {
+          cwd: ROOT,
+          env: { ...process.env, STMCP_GDBSERVER_PATH: FAKE_GDBSERVER, STMCP_PROGRAMMER_CLI_PATH: FAKE_CLI, STMCP_LOG_LEVEL: "error" },
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+        const exited = new Promise((resolve) => server.once("exit", resolve));
+        let output = "";
+        server.stdout.on("data", (d) => (output += d));
+        const send = (m: object) => server.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
+        try {
+          send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } });
+          send({ method: "notifications/initialized" });
+          send({ id: 2, method: "tools/call", params: { name: "debug_connect", arguments: { elfPath: join(dir, "fw.elf") } } });
+          await vi.waitFor(() => expect(packets(/^SERVER-PID /)).toHaveLength(1), { timeout: 8000 });
+          if (waitForConnect) await vi.waitFor(() => expect(output).toMatch(/"id":2/), { timeout: 8000 });
+          server.stdin.end(); // what the server sees when the client crashes
+          await exited;
+          const pid = Number(packets(/^SERVER-PID /)[0]!.split(" ")[1]);
+          await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 2000 });
+        } finally {
+          server.kill("SIGKILL");
+        }
+      },
+      20000
+    );
+  });
+
+  it("marks every tool as read-only or not, so clients know when to ask", async () => {
+    await connect();
+    const { tools } = await client.listTools();
+    expect(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort()).toEqual([
+      "breakpoint_list", "debug_session_status", "evaluate_expression", "list_probes", "memory_read", "read_fault_registers", "register_read",
+    ]);
+    expect(tools.filter((t) => t.annotations?.readOnlyHint === undefined)).toEqual([]);
+    expect(tools.find((t) => t.name === "debug_connect")!.description).toMatch(/RESETS and halts the CPU/);
   });
 
   it("evaluates expressions with spaces and strings", async () => {

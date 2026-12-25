@@ -6,7 +6,7 @@
  *      falling back to known-good relative subdirectories for this CLT layout.
  *   3. PATH lookup — this is the *expected default* in this environment: the STM32CubeCLT installer
  *      already adds STLink-gdb-server/bin, STM32CubeProgrammer/bin and GNU-tools-for-STM32/bin to PATH.
- *   4. Glob fallback under ~/st/stm32cubeclt*, else a hardcoded last-resort path.
+ *   4. Glob fallback: ~/st, /opt/st and /usr/local, highest stm32cubeclt* version first.
  * Resolution never throws — an unresolved tool is recorded as `undefined` and only turns into an
  * error (NOT_FOUND) the first time a tool handler actually needs it, via requireToolPath().
  */
@@ -19,7 +19,7 @@ import { log } from "./logging.js";
 
 export interface ResolvedTool {
   path: string | undefined;
-  source: "override" | "cubeclt-metadata" | "cubeclt-relative" | "path" | "glob-fallback" | "hardcoded" | "not-found";
+  source: "override" | "cubeclt-metadata" | "cubeclt-relative" | "path" | "glob-fallback" | "not-found";
 }
 
 export interface ToolPaths {
@@ -29,7 +29,6 @@ export interface ToolPaths {
 }
 
 export interface SecurityConfig {
-  allowFlashErase: boolean;
   allowMemoryWrite: boolean;
   allowFlashAddressWrite: boolean;
   allowedFilePaths: string[];
@@ -56,8 +55,6 @@ export interface Config {
   /** Flash controller registers, protected by the same guard: they unlock flash and option bytes. */
   flashRegsRange: FlashRange;
 }
-
-const HARDCODED_FALLBACK_CUBECLT = "/home/pawel/st/stm32cubeclt_1.22.0";
 
 const BIN_NAMES = {
   gdbServer: "ST-LINK_gdbserver",
@@ -181,9 +178,6 @@ function resolveTool(tool: keyof typeof BIN_NAMES, cubeCltPath: string | undefin
     if (fromRoot) return { path: fromRoot.path, source: "glob-fallback" };
   }
 
-  const hardcoded = resolveFromCubeCltRoot(tool, HARDCODED_FALLBACK_CUBECLT, undefined);
-  if (hardcoded) return { path: hardcoded.path, source: "hardcoded" };
-
   return { path: undefined, source: "not-found" };
 }
 
@@ -202,14 +196,21 @@ function parseListEnv(name: string): string[] {
     .filter(Boolean);
 }
 
-/** A guard address. Falls back to the default if it is not a number, so a typo can't switch the guard off. */
-function parseAddressEnv(name: string, defaultValue: number): number {
+/** A whole number, decimal or 0x hex. Falls back to the default if it is anything else: compared with
+ * NaN, a mistyped limit or guard address would silently allow everything. */
+function parseNumberEnv(name: string, defaultValue: number, min = 0): number {
   const v = process.env[name];
   if (!v) return defaultValue;
   const n = Number(v);
-  if (Number.isInteger(n) && n >= 0) return n;
-  log.warn(`${name} is not a valid address, using the default`, { value: v, default: defaultValue });
+  if (Number.isInteger(n) && n >= min) return n;
+  log.warn(`${name} is not a valid number, using the default`, { value: v, default: defaultValue });
   return defaultValue;
+}
+
+function parseInterfaceEnv(): "swd" | "jtag" {
+  const v = process.env.STMCP_DEFAULT_INTERFACE;
+  if (v && v !== "swd" && v !== "jtag") log.warn("STMCP_DEFAULT_INTERFACE must be swd or jtag, using swd", { value: v });
+  return v === "jtag" ? "jtag" : "swd";
 }
 
 let cached: Config | undefined;
@@ -239,25 +240,24 @@ export function resolveConfig(): Config {
     tools,
     cubeCltRoot: cubeCltPath ?? globCubeCltRoots()[0] ?? undefined,
     defaultDevice: process.env.STMCP_DEFAULT_DEVICE ?? "STM32G431CBTx",
-    defaultInterface: (process.env.STMCP_DEFAULT_INTERFACE as "swd" | "jtag") ?? "swd",
-    defaultFrequencyKhz: Number(process.env.STMCP_DEFAULT_FREQUENCY_KHZ ?? "4000"),
+    defaultInterface: parseInterfaceEnv(),
+    defaultFrequencyKhz: parseNumberEnv("STMCP_DEFAULT_FREQUENCY_KHZ", 4000, 1),
     defaultSerial: process.env.STMCP_STLINK_SERIAL,
-    maxSessions: Number(process.env.STMCP_MAX_SESSIONS ?? "1"),
-    gdbServerReadyTimeoutMs: Number(process.env.STMCP_GDBSERVER_READY_TIMEOUT_MS ?? "8000"),
+    maxSessions: parseNumberEnv("STMCP_MAX_SESSIONS", 1, 1),
+    gdbServerReadyTimeoutMs: parseNumberEnv("STMCP_GDBSERVER_READY_TIMEOUT_MS", 8000, 1),
     security: {
-      allowFlashErase: parseBoolEnv("STMCP_ALLOW_FLASH_ERASE", false),
       allowMemoryWrite: parseBoolEnv("STMCP_ALLOW_MEMORY_WRITE", true),
       allowFlashAddressWrite: parseBoolEnv("STMCP_ALLOW_FLASH_ADDRESS_WRITE", false),
       allowedFilePaths: parseListEnv("STMCP_ALLOWED_FILE_PATHS"),
-      maxFileSizeBytes: Number(process.env.STMCP_MAX_FILE_SIZE_BYTES ?? String(16 * 1024 * 1024)),
+      maxFileSizeBytes: parseNumberEnv("STMCP_MAX_FILE_SIZE_BYTES", 16 * 1024 * 1024, 1),
     },
     flashRange: {
-      start: parseAddressEnv("STMCP_FLASH_RANGE_START", 0x08000000),
-      end: parseAddressEnv("STMCP_FLASH_RANGE_END", 0x08020000), // 128KB default, STM32G431CB
+      start: parseNumberEnv("STMCP_FLASH_RANGE_START", 0x08000000),
+      end: parseNumberEnv("STMCP_FLASH_RANGE_END", 0x08020000), // 128KB default, STM32G431CB
     },
     flashRegsRange: {
-      start: parseAddressEnv("STMCP_FLASH_REGS_START", 0x40022000), // STM32G4
-      end: parseAddressEnv("STMCP_FLASH_REGS_END", 0x40022400),
+      start: parseNumberEnv("STMCP_FLASH_REGS_START", 0x40022000), // STM32G4
+      end: parseNumberEnv("STMCP_FLASH_REGS_END", 0x40022400),
     },
   };
 

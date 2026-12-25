@@ -1,5 +1,5 @@
 /** Wrappers around STM32_Programmer_CLI for one-shot operations: probe listing, standalone
- * flashing, erase. STM32_Programmer_CLI always exits 0 even when no probe is found (confirmed
+ * flashing. STM32_Programmer_CLI always exits 0 even when no probe is found (confirmed
  * live in this session: `--list` with zero ST-LINKs attached prints "No ST-Link detected!" inside
  * the "=====  STLink Interface  =====" section and still exits 0) — so every parser here works off
  * the (ANSI-stripped) text output, never the exit code alone, and treats "found zero probe blocks"
@@ -31,10 +31,11 @@ export async function runProgrammerCli(programmerCliPath: string, args: string[]
     const { stdout } = await execFileAsync(programmerCliPath, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
     return { stdout: stripAnsi(stdout), exitCode: 0 };
   } catch (err) {
-    const e = err as { stdout?: string; code?: number; killed?: boolean; signal?: string; message: string };
+    const e = err as { stdout?: string; code?: number | string; killed?: boolean; signal?: string; message: string };
     if (e.killed) {
       throw new StmcpError("TIMEOUT", `STM32_Programmer_CLI timed out after ${timeoutMs}ms`, { args });
     }
+    if (typeof e.code === "string") throw new StmcpError("INTERNAL", `could not run STM32_Programmer_CLI: ${e.message}`);
     // A non-zero exit is still meaningful text output (e.g. connect failure) — surface it as
     // TARGET_ERROR with the captured stdout rather than a bare internal error.
     return { stdout: stripAnsi(e.stdout ?? ""), exitCode: e.code ?? 1 };
@@ -107,38 +108,31 @@ function connectArgs(opts: { serial?: string; frequencyKhz?: number }): string[]
   return ["--connect", parts.join(" ")];
 }
 
+let runningFlash: Promise<unknown> = Promise.resolve();
+
+/** Settles when no flash is in progress. Exiting earlier could leave the chip half programmed. */
+export async function flashFinished(): Promise<void> {
+  await runningFlash.catch(() => {});
+}
+
 /** One-shot standalone flash, mirroring the project's existing .vscode/tasks.json "CubeProg: Flash"
- * task shape: --connect port=swd sn=<sn> --download <file> [addr] [-v] [-hardRst|-rst] [--start]. */
+ * task shape: --connect port=swd sn=<sn> --download <file> [addr] [-v] [-hardRst|-rst|--start].
+ * A reset starts the firmware by itself. --start jumps to its address without one, so it is only for
+ * reset "none": after a reset it would jump into firmware that is already running. */
 export async function flash(programmerCliPath: string, opts: FlashOptions): Promise<RunResult> {
   const args = [...connectArgs(opts), "--download", opts.file];
   if (opts.address) args.push(opts.address);
   if (opts.verify !== false) args.push("-v");
   if (opts.reset === "hard") args.push("-hardRst");
   else if (opts.reset === "soft") args.push("-rst");
-  if (opts.run) args.push("--start");
+  else if (opts.run) args.push("--start");
 
-  const result = await runProgrammerCli(programmerCliPath, args, 60000);
-  if (result.exitCode !== 0 || /error/i.test(result.stdout)) {
+  const run = runProgrammerCli(programmerCliPath, args, 60000);
+  runningFlash = run;
+  const result = await run;
+  // Error lines start with "Error". The word elsewhere can be part of the file name.
+  if (result.exitCode !== 0 || /^\s*error\b/im.test(result.stdout)) {
     throw new StmcpError("TARGET_ERROR", "STM32_Programmer_CLI flash failed", {
-      exitCode: result.exitCode,
-      output: result.stdout,
-    });
-  }
-  return result;
-}
-
-export interface EraseOptions {
-  serial?: string;
-  frequencyKhz?: number;
-  all?: boolean;
-  sectors?: string;
-}
-
-export async function erase(programmerCliPath: string, opts: EraseOptions): Promise<RunResult> {
-  const args = [...connectArgs(opts), "--erase", opts.sectors ?? "all"];
-  const result = await runProgrammerCli(programmerCliPath, args, 60000);
-  if (result.exitCode !== 0 || /error/i.test(result.stdout)) {
-    throw new StmcpError("TARGET_ERROR", "STM32_Programmer_CLI erase failed", {
       exitCode: result.exitCode,
       output: result.stdout,
     });

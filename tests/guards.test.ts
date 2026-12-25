@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { writeFileSync, mkdtempSync } from "node:fs";
+import { writeFileSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureFlashEraseAllowed, ensureMemoryWriteAllowed, resolveAllowedFilePath } from "../src/tools/guards.js";
+import { ensureElfFile, ensureFirmwareFile, ensureMemoryWriteAllowed, resolveAllowedFilePath } from "../src/tools/guards.js";
 import type { SecurityConfig, FlashRange } from "../src/config.js";
 
 const baseSecurity: SecurityConfig = {
-  allowFlashErase: false,
   allowMemoryWrite: true,
   allowFlashAddressWrite: false,
   allowedFilePaths: [],
@@ -14,16 +13,6 @@ const baseSecurity: SecurityConfig = {
 };
 
 const flashRange: FlashRange = { start: 0x08000000, end: 0x08020000 };
-
-describe("ensureFlashEraseAllowed", () => {
-  it("throws PERMISSION_DENIED when erase is disabled (the default)", () => {
-    expect(() => ensureFlashEraseAllowed(baseSecurity)).toThrow(/PERMISSION_DENIED|disabled/);
-  });
-
-  it("allows erase when explicitly enabled", () => {
-    expect(() => ensureFlashEraseAllowed({ ...baseSecurity, allowFlashErase: true })).not.toThrow();
-  });
-});
 
 describe("ensureMemoryWriteAllowed", () => {
   it("throws when memory write is globally disabled", () => {
@@ -73,5 +62,23 @@ describe("resolveAllowedFilePath", () => {
 
   it("accepts a file inside the configured allowlist", () => {
     expect(() => resolveAllowedFilePath({ ...baseSecurity, allowedFilePaths: [dir] }, filePath)).not.toThrow();
+  });
+
+  it("accepts an allowlist folder given through a symlink", () => {
+    const link = join(mkdtempSync(join(tmpdir(), "stmcp-guard-link-")), "fw");
+    symlinkSync(dir, link);
+    expect(resolveAllowedFilePath({ ...baseSecurity, allowedFilePaths: [link] }, filePath)).toBe(filePath);
+  });
+
+  it("rejects a symlink inside the allowlist that points outside", () => {
+    const allowed = mkdtempSync(join(tmpdir(), "stmcp-guard-in-"));
+    symlinkSync(filePath, join(allowed, "firmware.elf"));
+    expect(() => resolveAllowedFilePath({ ...baseSecurity, allowedFilePaths: [allowed] }, join(allowed, "firmware.elf"))).toThrow(/outside/);
+  });
+
+  it("accepts only firmware files", () => {
+    expect(() => ensureFirmwareFile("/x/fw.HEX")).not.toThrow();
+    expect(() => ensureFirmwareFile("/home/me/.ssh/id_ed25519")).toThrow(/not a firmware file/);
+    expect(() => ensureElfFile(filePath)).toThrow(/not an ELF file/);
   });
 });

@@ -8,6 +8,8 @@ import { createServer } from "node:net";
 const log = (line) => appendFileSync(process.env.FAKE_GDBSERVER_LOG, line + "\n");
 const port = Number(process.argv[process.argv.indexOf("-p") + 1]);
 
+log("SERVER-PID " + process.pid);
+
 const registers = [...Array(13).keys()].map((i) => `<reg name="r${i}" bitsize="32"/>`).join("");
 const targetXml =
   '<?xml version="1.0"?><!DOCTYPE target SYSTEM "gdb-target.dtd"><target><architecture>arm</architecture>' +

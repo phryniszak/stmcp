@@ -3,7 +3,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StmcpError, withErrorHandling } from "../errors.js";
 import { requireToolPath } from "../config.js";
 import { flash } from "../process/programmerCli.js";
-import { resolveAllowedFilePath } from "./guards.js";
+import { ensureFirmwareFile, isRawBinary, resolveAllowedFilePath } from "./guards.js";
+import { AFFECTS_TARGET, frequencySchema, serialSchema } from "./common.js";
 import type { ToolDeps } from "./context.js";
 
 export function registerFlashTools(server: McpServer, deps: ToolDeps): void {
@@ -11,17 +12,22 @@ export function registerFlashTools(server: McpServer, deps: ToolDeps): void {
     "flash_standalone",
     {
       title: "Flash firmware (standalone)",
+      annotations: AFFECTS_TARGET,
       description:
         "One-shot flash via STM32_Programmer_CLI — no debug session required. Fails with DEVICE_BUSY if a debug " +
         "session is already open on the same probe (it holds exclusive USB access); disconnect first, or use " +
         "flash_load_in_session instead.",
       inputSchema: {
         file: z.string().describe("Path to the .elf/.bin/.hex file to program"),
-        address: z.string().optional().describe("Flash address for raw .bin files, e.g. 0x08000000 (ignored for .elf/.hex)"),
-        serial: z.string().optional(),
-        frequencyKhz: z.number().optional(),
-        reset: z.enum(["hard", "soft", "none"]).optional().describe("default: hard"),
-        run: z.boolean().optional().describe("Start execution after programming (default: true)"),
+        address: z
+          .string()
+          .regex(/^0x[0-9a-f]{1,8}$/i, "must be a hex address such as 0x08000000")
+          .optional()
+          .describe("Flash address for raw .bin files, e.g. 0x08000000 (ignored for other files, which contain their addresses)"),
+        serial: serialSchema.optional(),
+        frequencyKhz: frequencySchema.optional(),
+        reset: z.enum(["hard", "soft", "none"]).optional().describe("default: hard. The firmware starts after a hard or soft reset."),
+        run: z.boolean().optional().describe("With reset 'none': start the firmware after programming (default: true)"),
         verify: z.boolean().optional().describe("Verify after download (default: true)"),
       },
     },
@@ -35,6 +41,9 @@ export function registerFlashTools(server: McpServer, deps: ToolDeps): void {
         run?: boolean;
         verify?: boolean;
       }) => {
+        if (deps.sessions.isConnecting) {
+          throw new StmcpError("DEVICE_BUSY", "a debug session is being opened; try again when debug_connect has finished");
+        }
         const busy = deps.sessions.findSessionForSerial(args.serial);
         if (busy) {
           throw new StmcpError(
@@ -46,10 +55,11 @@ export function registerFlashTools(server: McpServer, deps: ToolDeps): void {
         }
 
         const file = resolveAllowedFilePath(deps.config.security, args.file);
+        ensureFirmwareFile(file);
         const cliPath = requireToolPath(deps.config.tools.programmerCli, "STM32_Programmer_CLI");
         const result = await flash(cliPath, {
           file,
-          address: args.address,
+          address: isRawBinary(file) ? args.address : undefined,
           serial: args.serial ?? deps.config.defaultSerial,
           frequencyKhz: args.frequencyKhz ?? deps.config.defaultFrequencyKhz,
           reset: args.reset ?? "hard",
@@ -65,6 +75,7 @@ export function registerFlashTools(server: McpServer, deps: ToolDeps): void {
     "flash_load_in_session",
     {
       title: "Reflash firmware within a debug session",
+      annotations: AFFECTS_TARGET,
       description:
         "Reflashes the currently loaded ELF via gdb's `load` (MI: -target-download) inside an already-open " +
         "debug session. No USB conflict — ST-LINK_gdbserver retains ownership of the probe throughout.",

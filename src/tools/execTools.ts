@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StmcpError, withErrorHandling } from "../errors.js";
+import { AFFECTS_TARGET } from "./common.js";
 import type { ToolDeps } from "./context.js";
 
 export function registerExecTools(server: McpServer, deps: ToolDeps): void {
@@ -8,6 +9,7 @@ export function registerExecTools(server: McpServer, deps: ToolDeps): void {
     "debug_run",
     {
       title: "Resume execution",
+      annotations: AFFECTS_TARGET,
       description: "Resumes (continues) the target and waits for it to stop again (e.g. a breakpoint), up to a timeout.",
       inputSchema: {
         sessionId: z.string(),
@@ -28,6 +30,7 @@ export function registerExecTools(server: McpServer, deps: ToolDeps): void {
     "debug_halt",
     {
       title: "Halt execution",
+      annotations: AFFECTS_TARGET,
       description: "Interrupts the running target. Fails with TIMEOUT if the target does not confirm that it stopped.",
       inputSchema: { sessionId: z.string() },
     },
@@ -47,6 +50,7 @@ export function registerExecTools(server: McpServer, deps: ToolDeps): void {
     "debug_reset",
     {
       title: "Reset the target",
+      annotations: AFFECTS_TARGET,
       description: "Resets the target via ST-LINK_gdbserver's `monitor reset` command, optionally resuming afterward.",
       inputSchema: {
         sessionId: z.string(),
@@ -78,6 +82,7 @@ export function registerExecTools(server: McpServer, deps: ToolDeps): void {
     "debug_step",
     {
       title: "Single-step",
+      annotations: AFFECTS_TARGET,
       description: "Steps the target: 'over' (next line, step over calls), 'into' (step into calls), or 'out' (finish the current function).",
       inputSchema: {
         sessionId: z.string(),

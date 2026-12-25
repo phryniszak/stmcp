@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StmcpError, withErrorHandling } from "../errors.js";
 import { ensureSafeExpression } from "./guards.js";
 import { quoteMiArg } from "../util.js";
+import { AFFECTS_TARGET, READ_ONLY, SESSION_ONLY } from "./common.js";
 import type { ToolDeps } from "./context.js";
 import type { BreakpointInfo } from "../types.js";
 
@@ -11,6 +12,7 @@ export function registerBreakpointTools(server: McpServer, deps: ToolDeps): void
     "breakpoint_set",
     {
       title: "Set a breakpoint",
+      annotations: AFFECTS_TARGET,
       description: "Sets a breakpoint by file:line (e.g. main.c:42), symbol name (e.g. main), or address (e.g. *0x08000200).",
       inputSchema: {
         sessionId: z.string(),
@@ -50,6 +52,7 @@ export function registerBreakpointTools(server: McpServer, deps: ToolDeps): void
     "breakpoint_clear",
     {
       title: "Clear a breakpoint",
+      annotations: SESSION_ONLY,
       description: "Deletes a previously set breakpoint by its number.",
       inputSchema: { sessionId: z.string(), breakpointNumber: z.string().describe("Breakpoint number as returned by breakpoint_set") },
     },
@@ -69,6 +72,7 @@ export function registerBreakpointTools(server: McpServer, deps: ToolDeps): void
     "breakpoint_list",
     {
       title: "List breakpoints",
+      annotations: READ_ONLY,
       description: "Lists breakpoints currently tracked on a session (those set via breakpoint_set).",
       inputSchema: { sessionId: z.string() },
     },
