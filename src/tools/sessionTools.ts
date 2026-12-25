@@ -14,6 +14,7 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps): void {
       description:
         "Starts a debug session: spawns ST-LINK_gdbserver and arm-none-eabi-gdb (MI2), loads ELF symbols, and connects via `target extended-remote`. " +
         "RESETS and halts the CPU: a board that drives a motor or holds a load lets go of it, and the firmware loses its state. " +
+        "With attach: true there is no reset, but the CPU still halts, so its control loops stop. " +
         "Ask the user first if that could be unsafe.",
       inputSchema: {
         elfPath: z.string().describe("Path to the .elf file with debug symbols to load"),
@@ -22,7 +23,11 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps): void {
         serial: serialSchema.optional().describe("ST-LINK serial number; omit to auto-select if exactly one probe is attached"),
         frequencyKhz: frequencySchema.optional().describe(`SWD/JTAG frequency in kHz (default: ${deps.config.defaultFrequencyKhz})`),
         apId: z.number().int().nonnegative().optional().describe("Access port ID, for multi-core devices (default: 0)"),
-        haltOnConnect: z.boolean().optional().describe("Keep the core halted at the reset handler (default: true). With false the firmware starts again from reset."),
+        attach: z
+          .boolean()
+          .optional()
+          .describe("Connect to the running program without a reset, keeping its state (default: false). The ELF must match the flashed firmware."),
+        haltOnConnect: z.boolean().optional().describe("Keep the core halted after connecting (default: true). With false the firmware continues at once."),
       },
     },
     withErrorHandling(
@@ -33,6 +38,7 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps): void {
         serial?: string;
         frequencyKhz?: number;
         apId?: number;
+        attach?: boolean;
         haltOnConnect?: boolean;
       }) => {
         const elfPath = resolveAllowedFilePath(deps.config.security, args.elfPath);

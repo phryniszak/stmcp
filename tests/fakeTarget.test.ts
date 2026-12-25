@@ -278,6 +278,15 @@ describe.runIf(base.tools.armGdb.path)("tools against a fake target", () => {
       expect(results.find((r) => r.isError)!.text).toMatch(/SESSION_LIMIT_EXCEEDED/);
     });
 
+    it("passes attach on to the gdbserver, and only when asked", async () => {
+      await connect();
+      await call("debug_disconnect", {});
+      const r = await call("debug_connect", { elfPath: join(dir, "fw.elf"), attach: true });
+      expect(r.isError, r.text).toBe(false);
+      const args = packets(/^SERVER-ARGS /).map((l) => JSON.parse(l.slice(12)) as string[]);
+      expect(args.map((a) => a.includes("-g"))).toEqual([false, true]);
+    });
+
     it("frees the place again when connecting fails", async () => {
       await connect();
       await call("debug_disconnect", {});

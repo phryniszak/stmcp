@@ -79,7 +79,7 @@ node dist/index.js doctor --json
 | Domain | Tool | Purpose |
 |---|---|---|
 | Probe | `list_probes` | List connected ST-LINK probes |
-| Session | `debug_connect` | Spawn gdbserver+gdb, load ELF symbols, connect |
+| Session | `debug_connect` | Spawn gdbserver+gdb, load ELF symbols, connect. Resets the target unless `attach: true` |
 | Session | `debug_disconnect` | Clean session teardown |
 | Session | `debug_session_status` | Session info (one, or all) |
 | Flash | `flash_standalone` | One-shot flash via STM32_Programmer_CLI, no session needed |
@@ -160,4 +160,5 @@ Then, via the inspector or an MCP client:
 10. Negative test: open a session, then call `flash_standalone` on the same serial → expect `DEVICE_BUSY`.
 
 **Note:** `debug_connect` resets the target and halts its CPU at the reset handler. Don't connect to a board
-that's actively driving actuators/outputs in a way where that would be unsafe, without first confirming that's OK.
+that's actively driving actuators/outputs in a way where that would be unsafe (with `attach: true` there is
+no reset, but the CPU still halts), without first confirming that's OK.

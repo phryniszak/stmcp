@@ -82,6 +82,7 @@ export class SessionManager {
       serial: opts.serial ?? this.config.defaultSerial,
       frequencyKhz: opts.frequencyKhz ?? this.config.defaultFrequencyKhz,
       apId: opts.apId,
+      attach: opts.attach,
       interfaceMode: opts.interface ?? this.config.defaultInterface,
       readyTimeoutMs: this.config.gdbServerReadyTimeoutMs,
     });

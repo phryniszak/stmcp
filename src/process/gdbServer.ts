@@ -22,6 +22,8 @@ export interface GdbServerOptions {
   frequencyKhz?: number;
   apId?: number;
   interfaceMode?: "swd" | "jtag";
+  /** -g: don't reset the target when connecting. */
+  attach?: boolean;
   readyTimeoutMs?: number;
   logFile?: string;
   logLevel?: number;
@@ -54,6 +56,7 @@ export class GdbServerProcess {
     const o = this.opts;
     const args = ["-p", String(o.port), "-e", "-cp", o.programmerCliDir, "-m", String(o.apId ?? 0), "-t"];
     if ((o.interfaceMode ?? "swd") === "swd") args.push("-d");
+    if (o.attach) args.push("-g");
     if (o.serial) args.push("-i", o.serial);
     if (o.frequencyKhz) args.push("--frequency", String(o.frequencyKhz));
     if (o.logFile) args.push("-f", o.logFile);

@@ -30,6 +30,8 @@ export interface ConnectOptions {
   frequencyKhz?: number;
   apId?: number;
   haltOnConnect?: boolean;
+  /** Connect to the running program without a reset. */
+  attach?: boolean;
 }
 
 export interface StopEvent {
