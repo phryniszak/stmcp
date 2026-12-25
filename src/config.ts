@@ -53,6 +53,8 @@ export interface Config {
   security: SecurityConfig;
   /** Address window treated as "flash" for the allowFlashAddressWrite guard. */
   flashRange: FlashRange;
+  /** Flash controller registers, protected by the same guard: they unlock flash and option bytes. */
+  flashRegsRange: FlashRange;
 }
 
 const HARDCODED_FALLBACK_CUBECLT = "/home/pawel/st/stm32cubeclt_1.22.0";
@@ -200,6 +202,16 @@ function parseListEnv(name: string): string[] {
     .filter(Boolean);
 }
 
+/** A guard address. Falls back to the default if it is not a number, so a typo can't switch the guard off. */
+function parseAddressEnv(name: string, defaultValue: number): number {
+  const v = process.env[name];
+  if (!v) return defaultValue;
+  const n = Number(v);
+  if (Number.isInteger(n) && n >= 0) return n;
+  log.warn(`${name} is not a valid address, using the default`, { value: v, default: defaultValue });
+  return defaultValue;
+}
+
 let cached: Config | undefined;
 
 export function resolveConfig(): Config {
@@ -240,8 +252,12 @@ export function resolveConfig(): Config {
       maxFileSizeBytes: Number(process.env.STMCP_MAX_FILE_SIZE_BYTES ?? String(16 * 1024 * 1024)),
     },
     flashRange: {
-      start: Number(process.env.STMCP_FLASH_RANGE_START ?? "0x08000000"),
-      end: Number(process.env.STMCP_FLASH_RANGE_END ?? "0x08020000"), // 128KB default, STM32G431CB
+      start: parseAddressEnv("STMCP_FLASH_RANGE_START", 0x08000000),
+      end: parseAddressEnv("STMCP_FLASH_RANGE_END", 0x08020000), // 128KB default, STM32G431CB
+    },
+    flashRegsRange: {
+      start: parseAddressEnv("STMCP_FLASH_REGS_START", 0x40022000), // STM32G4
+      end: parseAddressEnv("STMCP_FLASH_REGS_END", 0x40022400),
     },
   };
 

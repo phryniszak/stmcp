@@ -69,10 +69,11 @@ node dist/index.js doctor --json
 | `STMCP_LOG_FILE` | — | Optional log file (stderr always used regardless — stdout is reserved for MCP framing) |
 | `STMCP_ALLOW_FLASH_ERASE` | `false` | Enables the erase path |
 | `STMCP_ALLOW_MEMORY_WRITE` | `true` | Enables `memory_write` |
-| `STMCP_ALLOW_FLASH_ADDRESS_WRITE` | `false` | Allows `memory_write` to target the flash address window (normally blocked — use the flash tools instead) |
+| `STMCP_ALLOW_FLASH_ADDRESS_WRITE` | `false` | Allows `memory_write` to target the flash address window and the flash controller registers (normally blocked — use the flash tools instead) |
 | `STMCP_ALLOWED_FILE_PATHS` | (unrestricted) | Comma-separated allowlist roots for ELF/bin file arguments |
 | `STMCP_MAX_FILE_SIZE_BYTES` | `16777216` | Max size for file arguments |
 | `STMCP_FLASH_RANGE_START` / `STMCP_FLASH_RANGE_END` | `0x08000000` / `0x08020000` | Flash address window for the write guard (default: 128KB, STM32G431CB) |
+| `STMCP_FLASH_REGS_START` / `STMCP_FLASH_REGS_END` | `0x40022000` / `0x40022400` | Flash controller registers for the write guard (default: STM32G4; set them for other families) |
 
 ## Tools
 
@@ -93,6 +94,10 @@ node dist/index.js doctor --json
 | Registers | `register_read` / `register_write` | Named core registers |
 | Registers | `read_fault_registers` | One-call Cortex-M SCB fault register dump (CFSR/HFSR/... decoded) |
 | Expressions | `evaluate_expression` | Symbol-aware evaluation via gdb MI |
+
+Expressions are read-only: gdb refuses memory and register writes except during `memory_write`,
+`register_write` and `flash_load_in_session`, so `evaluate_expression` can't assign or call target
+functions. gdb also gets no usable shell, and arguments with line breaks are refused.
 
 ### Deferred to v2
 

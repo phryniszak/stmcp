@@ -1,9 +1,22 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StmcpError, withErrorHandling } from "../errors.js";
-import { ensureMemoryWriteAllowed } from "./guards.js";
-import { parseAddress, toHex } from "../util.js";
+import { ensureMemoryWriteAllowed, ensureSafeExpression } from "./guards.js";
+import { quoteMiArg, toHex } from "../util.js";
 import type { ToolDeps } from "./context.js";
+import type { DebugSession } from "../session/debugSession.js";
+
+/** Lets gdb work out an address expression, so the guard checks the address that is really written. */
+async function resolveAddress(session: DebugSession, address: string): Promise<number> {
+  ensureSafeExpression(address);
+  const result = await session.gdbMi.sendCommand(`-data-evaluate-expression ${quoteMiArg(`(unsigned long long)(${address})`)}`);
+  const text = String(result.value ?? "");
+  const n = /^\d+$/.test(text) ? Number(text) : NaN;
+  if (!(n <= 0xffffffff)) {
+    throw new StmcpError("INVALID_PARAMS", `not a 32-bit address: ${address}`, { value: text });
+  }
+  return n;
+}
 
 export function registerMemoryTools(server: McpServer, deps: ToolDeps): void {
   server.registerTool(
@@ -19,7 +32,8 @@ export function registerMemoryTools(server: McpServer, deps: ToolDeps): void {
     },
     withErrorHandling(async (args: { sessionId: string; address: string; length: number }) => {
       const session = deps.sessions.get(args.sessionId);
-      const result = await session.gdbMi.sendCommand(`-data-read-memory-bytes ${args.address} ${args.length}`);
+      ensureSafeExpression(args.address);
+      const result = await session.gdbMi.sendCommand(`-data-read-memory-bytes ${quoteMiArg(args.address)} ${args.length}`);
       session.touch();
       const memory = (result.memory as Array<Record<string, unknown>> | undefined)?.[0];
       if (!memory) throw new StmcpError("TARGET_ERROR", "memory read returned no data", { address: args.address });
@@ -32,7 +46,7 @@ export function registerMemoryTools(server: McpServer, deps: ToolDeps): void {
     {
       title: "Write memory",
       description:
-        "Writes raw bytes to target RAM/registers at an address. Blocked for addresses inside the flash window " +
+        "Writes raw bytes to target RAM/registers at an address. Blocked for flash and the flash controller registers " +
         "(use flash_standalone / flash_load_in_session for flash) unless STMCP_ALLOW_FLASH_ADDRESS_WRITE is set.",
       inputSchema: {
         sessionId: z.string(),
@@ -42,18 +56,21 @@ export function registerMemoryTools(server: McpServer, deps: ToolDeps): void {
     },
     withErrorHandling(async (args: { sessionId: string; address: string; bytesHex: string }) => {
       const session = deps.sessions.get(args.sessionId);
-      const lengthBytes = Math.ceil(args.bytesHex.replace(/^0x/i, "").length / 2);
-      const addrNumeric = args.address.toLowerCase().startsWith("0x") ? parseAddress(args.address) : undefined;
-      if (addrNumeric !== undefined) {
-        ensureMemoryWriteAllowed(deps.config.security, deps.config.flashRange, addrNumeric, lengthBytes);
-      } else if (!deps.config.security.allowMemoryWrite) {
+      if (!deps.config.security.allowMemoryWrite) {
         throw new StmcpError("PERMISSION_DENIED", "memory writes are disabled. Set STMCP_ALLOW_MEMORY_WRITE=1 to allow them.");
       }
-
       const hex = args.bytesHex.replace(/^0x/i, "");
-      await session.gdbMi.sendCommand(`-data-write-memory-bytes ${args.address} ${hex}`);
+      if (!/^([0-9a-f]{2})+$/i.test(hex)) {
+        throw new StmcpError("INVALID_PARAMS", "bytesHex must be whole bytes in hex, e.g. 'deadbeef'");
+      }
+      const lengthBytes = hex.length / 2;
+      const addr = await resolveAddress(session, args.address);
+      ensureMemoryWriteAllowed(deps.config.security, deps.config.flashRange, addr, lengthBytes, deps.config.flashRegsRange);
+
+      // Write to the checked number, not to the expression.
+      await session.gdbMi.sendWriteCommand(`-data-write-memory-bytes ${toHex(addr)} ${hex}`, ["memory"]);
       session.touch();
-      return { address: args.address, bytesWritten: lengthBytes, addressResolved: addrNumeric !== undefined ? toHex(addrNumeric) : undefined };
+      return { address: args.address, bytesWritten: lengthBytes, addressResolved: toHex(addr) };
     })
   );
 }

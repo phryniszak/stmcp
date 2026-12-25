@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StmcpError, withErrorHandling } from "../errors.js";
+import { ensureSafeExpression } from "./guards.js";
+import { quoteMiArg } from "../util.js";
 import type { ToolDeps } from "./context.js";
 import type { BreakpointInfo } from "../types.js";
 
@@ -19,10 +21,15 @@ export function registerBreakpointTools(server: McpServer, deps: ToolDeps): void
     },
     withErrorHandling(async (args: { sessionId: string; location: string; temporary?: boolean; condition?: string }) => {
       const session = deps.sessions.get(args.sessionId);
+      if (args.location.startsWith("-")) {
+        throw new StmcpError("INVALID_PARAMS", "location must be file:line, a symbol or *address, not an option");
+      }
+      ensureSafeExpression(args.location);
+      ensureSafeExpression(args.condition ?? "");
       let cmd = "-break-insert";
       if (args.temporary) cmd += " -t";
-      if (args.condition) cmd += ` -c "${args.condition.replace(/"/g, '\\"')}"`;
-      cmd += ` ${args.location}`;
+      if (args.condition) cmd += ` -c ${quoteMiArg(args.condition)}`;
+      cmd += ` ${quoteMiArg(args.location)}`;
 
       const result = await session.gdbMi.sendCommand(cmd);
       session.touch();

@@ -76,7 +76,7 @@ export function registerFlashTools(server: McpServer, deps: ToolDeps): void {
     },
     withErrorHandling(async (args: { sessionId: string; resetAfter?: boolean; runToMain?: boolean }) => {
       const session = deps.sessions.get(args.sessionId);
-      const loadResult = await session.gdbMi.sendCommand("-target-download", { timeoutMs: 60000 });
+      const loadResult = await session.gdbMi.sendWriteCommand("-target-download", ["memory", "registers"], { timeoutMs: 60000 });
       session.touch();
 
       if (args.resetAfter !== false) {

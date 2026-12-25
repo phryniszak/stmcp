@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { withErrorHandling } from "../errors.js";
+import { ensureSafeExpression } from "./guards.js";
+import { quoteMiArg } from "../util.js";
 import type { ToolDeps } from "./context.js";
 
 export function registerEvalTools(server: McpServer, deps: ToolDeps): void {
@@ -10,7 +12,8 @@ export function registerEvalTools(server: McpServer, deps: ToolDeps): void {
       title: "Evaluate an expression",
       description:
         "Symbol-aware expression evaluation in the current frame via gdb's -data-evaluate-expression — reads " +
-        "globals/locals by name, struct/array member access, pointer dereference, arithmetic, etc.",
+        "globals/locals by name, struct/array member access, pointer dereference, arithmetic, etc. Read-only: assignments and calls to target functions are refused; " +
+        "use memory_write or register_write to change something.",
       inputSchema: {
         sessionId: z.string(),
         expression: z.string().describe("e.g. 'my_global', 'some_struct.field', '*(int*)0x20000000', 'my_array[3]'"),
@@ -18,8 +21,8 @@ export function registerEvalTools(server: McpServer, deps: ToolDeps): void {
     },
     withErrorHandling(async (args: { sessionId: string; expression: string }) => {
       const session = deps.sessions.get(args.sessionId);
-      // -data-evaluate-expression takes the rest of the MI line verbatim as the expression.
-      const result = await session.gdbMi.sendCommand(`-data-evaluate-expression ${args.expression}`);
+      ensureSafeExpression(args.expression);
+      const result = await session.gdbMi.sendCommand(`-data-evaluate-expression ${quoteMiArg(args.expression)}`);
       session.touch();
       return { expression: args.expression, value: result.value };
     })

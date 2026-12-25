@@ -27,12 +27,19 @@ interface PendingCommand {
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 15000;
 
+/** gdb starts $SHELL for its `shell` command and the $_shell() function. Nothing here needs either,
+ * so gdb gets a path that does not exist. */
+const NO_SHELL = "/nonexistent/stmcp-no-shell";
+
+export type WriteAccess = "memory" | "registers";
+
 export class GdbMiClient extends EventEmitter {
   private proc: ChildProcessWithoutNullStreams | undefined;
   private nextToken = 1;
   private readonly pending = new Map<number, PendingCommand>();
   private readonly opts: GdbMiClientOptions;
   private readonly consoleBuffer: string[] = [];
+  private targetRunning = false;
 
   constructor(opts: GdbMiClientOptions) {
     super();
@@ -43,10 +50,16 @@ export class GdbMiClient extends EventEmitter {
     return this.proc?.pid;
   }
 
+  /** True between gdb's *running and *stopped records. */
+  get isRunning(): boolean {
+    return this.targetRunning;
+  }
+
   async start(): Promise<void> {
     log.info("spawning arm-none-eabi-gdb", { path: this.opts.gdbPath });
     const proc = spawn(this.opts.gdbPath, ["--nx", "-q", "--interpreter=mi2"], {
       stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, SHELL: NO_SHELL },
     });
     this.proc = proc;
 
@@ -68,6 +81,13 @@ export class GdbMiClient extends EventEmitter {
     await this.sendCommand("-gdb-version");
     await this.sendCommand("-gdb-set pagination off");
     await this.sendCommand("-gdb-set confirm off");
+    // Without async mode gdb reads no commands while the target runs, so -exec-interrupt never
+    // reaches it. Must be set before connecting.
+    await this.sendCommand("-gdb-set mi-async on");
+    // Expressions can assign ("*(int*)0x08000000=0"). gdb itself refuses all writes except those
+    // sent through sendWriteCommand().
+    await this.sendCommand("-gdb-set may-write-memory off");
+    await this.sendCommand("-gdb-set may-write-registers off");
   }
 
   private rejectAllPending(err: Error): void {
@@ -83,6 +103,11 @@ export class GdbMiClient extends EventEmitter {
     if (!proc || proc.stdin.destroyed) {
       return Promise.reject(new StmcpError("DISCONNECTED", "gdb process is not running"));
     }
+    // A line break would end this command and start a second one of the caller's choice.
+    // eslint-disable-next-line no-control-regex
+    if (/[\x00-\x1f\x7f]/.test(cmd)) {
+      return Promise.reject(new StmcpError("INVALID_PARAMS", "line breaks and other control characters are not allowed in arguments"));
+    }
     const timeoutMs = opts.timeoutMs ?? this.opts.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
     const token = this.nextToken++;
 
@@ -95,6 +120,19 @@ export class GdbMiClient extends EventEmitter {
       log.debug("gdb >>", { token, cmd });
       proc.stdin.write(`${token}${cmd}\n`);
     });
+  }
+
+  /** Runs one command with write access to target memory and/or registers. The commands are written
+   * to gdb in one go, so no other call can run between switching access on and off. */
+  async sendWriteCommand(cmd: string, access: WriteAccess[], opts: { timeoutMs?: number } = {}): Promise<MiResult> {
+    const switchAccess = (state: "on" | "off") => access.map((a) => this.sendCommand(`-gdb-set may-write-${a} ${state}`, opts));
+    const on = switchAccess("on");
+    const command = this.sendCommand(cmd, opts);
+    const off = switchAccess("off");
+    const [result, ...switches] = await Promise.allSettled([command, ...on, ...off]);
+    if (result.status === "rejected") throw result.reason;
+    for (const s of switches) if (s.status === "rejected") throw s.reason;
+    return result.value;
   }
 
   /** Waits for the next *stopped async record, or resolves null if none arrives within timeoutMs
@@ -137,7 +175,9 @@ export class GdbMiClient extends EventEmitter {
         break;
       }
       case "async": {
+        if (rec.asyncKind === "exec" && rec.cls === "running") this.targetRunning = true;
         if (rec.asyncKind === "exec" && rec.cls === "stopped") {
+          this.targetRunning = false;
           const ev: StopEvent = {
             reason: typeof rec.results.reason === "string" ? rec.results.reason : undefined,
             pc: extractPc(rec.results),

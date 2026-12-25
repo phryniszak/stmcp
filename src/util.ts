@@ -11,6 +11,12 @@ export function parseAddress(input: string | number): number {
   return n;
 }
 
+/** Quotes one GDB/MI argument as a C string, so spaces and quotes in it cannot split it into several
+ * arguments. Control characters are refused by GdbMiClient.sendCommand(). */
+export function quoteMiArg(arg: string): string {
+  return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
 export function toHex(n: number): string {
   return "0x" + n.toString(16).padStart(8, "0");
 }

@@ -10,6 +10,7 @@ import { DebugSession } from "./debugSession.js";
 import { StmcpError } from "../errors.js";
 import { log } from "../logging.js";
 import type { ConnectOptions } from "../types.js";
+import { quoteMiArg } from "../util.js";
 
 export class SessionManager {
   private readonly sessions = new Map<string, DebugSession>();
@@ -79,7 +80,7 @@ export class SessionManager {
     const gdbMi = new GdbMiClient({ gdbPath: armGdbPath });
     try {
       await gdbMi.start();
-      await gdbMi.sendCommand(`-file-exec-and-symbols ${quoteArg(opts.elfPath)}`);
+      await gdbMi.sendCommand(`-file-exec-and-symbols ${quoteMiArg(opts.elfPath)}`);
       await gdbMi.sendCommand(`-target-select extended-remote localhost:${port}`, { timeoutMs: 15000 });
     } catch (err) {
       await gdbMi.stop().catch(() => {});
@@ -121,9 +122,4 @@ export class SessionManager {
       s?.gdbServer.stop(0).catch(() => {});
     }
   }
-}
-
-function quoteArg(path: string): string {
-  // gdb MI console-style argument quoting: wrap in double quotes, escape embedded quotes/backslashes.
-  return `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }

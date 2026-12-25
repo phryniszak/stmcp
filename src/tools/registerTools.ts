@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { withErrorHandling } from "../errors.js";
+import { StmcpError, withErrorHandling } from "../errors.js";
+import { ensureSafeExpression } from "./guards.js";
 import { toHex } from "../util.js";
 import type { ToolDeps } from "./context.js";
 import type { DebugSession } from "../session/debugSession.js";
@@ -21,6 +22,10 @@ function decodeBits(value: number, table: Record<number, string>): string[] {
     if ((value >>> Number(bit)) & 1) flags.push(name);
   }
   return flags;
+}
+
+function ensureRegisterName(name: string): void {
+  if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new StmcpError("INVALID_PARAMS", `not a register name: ${name}`);
 }
 
 async function readMemU32(session: DebugSession, address: number): Promise<number> {
@@ -88,6 +93,7 @@ export function registerRegisterTools(server: McpServer, deps: ToolDeps): void {
       const session = deps.sessions.get(args.sessionId);
       const wanted = args.registers && args.registers.length > 0 ? args.registers : DEFAULT_CORE_REGISTERS;
       const values: Record<string, string> = {};
+      wanted.forEach(ensureRegisterName);
       for (const reg of wanted) {
         const result = await session.gdbMi.sendCommand(`-data-evaluate-expression $${reg}`);
         values[reg] = String(result.value ?? "");
@@ -110,7 +116,9 @@ export function registerRegisterTools(server: McpServer, deps: ToolDeps): void {
     },
     withErrorHandling(async (args: { sessionId: string; register: string; value: string }) => {
       const session = deps.sessions.get(args.sessionId);
-      await session.gdbMi.sendCommand(`-gdb-set $${args.register}=${args.value}`);
+      ensureRegisterName(args.register);
+      ensureSafeExpression(args.value);
+      await session.gdbMi.sendWriteCommand(`-gdb-set $${args.register}=${args.value}`, ["registers"]);
       session.touch();
       const result = await session.gdbMi.sendCommand(`-data-evaluate-expression $${args.register}`);
       return { register: args.register, value: result.value };

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { withErrorHandling } from "../errors.js";
+import { StmcpError, withErrorHandling } from "../errors.js";
 import type { ToolDeps } from "./context.js";
 
 export function registerExecTools(server: McpServer, deps: ToolDeps): void {
@@ -28,14 +28,17 @@ export function registerExecTools(server: McpServer, deps: ToolDeps): void {
     "debug_halt",
     {
       title: "Halt execution",
-      description: "Interrupts the running target.",
+      description: "Interrupts the running target. Fails with TIMEOUT if the target does not confirm that it stopped.",
       inputSchema: { sessionId: z.string() },
     },
     withErrorHandling(async (args: { sessionId: string }) => {
       const session = deps.sessions.get(args.sessionId);
+      if (!session.gdbMi.isRunning) return { status: "stopped", note: "target was already halted", ...session.lastStop };
+      const stopped = session.gdbMi.waitForStopped(5000); // listen first, the stop can come right away
       await session.gdbMi.sendCommand("-exec-interrupt");
-      const stop = await session.gdbMi.waitForStopped(5000);
+      const stop = await stopped;
       session.touch();
+      if (!stop) throw new StmcpError("TIMEOUT", "the target did not confirm the halt within 5 s; it may still be running");
       return { status: "stopped", ...stop };
     })
   );

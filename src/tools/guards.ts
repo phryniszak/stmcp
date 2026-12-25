@@ -15,23 +15,47 @@ export function ensureFlashEraseAllowed(security: SecurityConfig): void {
   }
 }
 
+/** Refuses gdb's $_shell() function, which runs a command on this PC. gdb has no usable shell here
+ * anyway (see gdbMiClient.ts); this gives a clear error instead of a strange exit code. */
+export function ensureSafeExpression(expression: string): void {
+  if (/\$_shell/.test(expression)) {
+    throw new StmcpError("PERMISSION_DENIED", "$_shell is not allowed: it would run a command on the host");
+  }
+}
+
 /** Blocks memory_write when general write is disabled, or when the target range falls inside the
- * flash address window and allowFlashAddressWrite is false — a raw memory write straight to flash
+ * flash address window or the flash controller registers and allowFlashAddressWrite is false — a raw memory write straight to flash
  * without the proper unlock/erase sequence will silently no-op or corrupt on Cortex-M, so the
  * sanctioned paths there are flash_standalone / flash_load_in_session, not memory_write. */
-export function ensureMemoryWriteAllowed(security: SecurityConfig, flashRange: FlashRange, address: string | number, lengthBytes: number): void {
+export function ensureMemoryWriteAllowed(
+  security: SecurityConfig,
+  flashRange: FlashRange,
+  address: string | number,
+  lengthBytes: number,
+  flashRegsRange?: FlashRange
+): void {
   if (!security.allowMemoryWrite) {
     throw new StmcpError("PERMISSION_DENIED", "memory writes are disabled. Set STMCP_ALLOW_MEMORY_WRITE=1 to allow them.");
   }
   const addr = parseAddress(address);
   const end = addr + Math.max(lengthBytes, 1) - 1;
-  const overlapsFlash = addr <= flashRange.end && end >= flashRange.start;
+  const overlaps = (r: FlashRange) => addr < r.end && end >= r.start;
+  const overlapsFlash = overlaps(flashRange);
   if (overlapsFlash && !security.allowFlashAddressWrite) {
     throw new StmcpError(
       "PERMISSION_DENIED",
       `address range overlaps the flash window (0x${flashRange.start.toString(16)}-0x${flashRange.end.toString(16)}); ` +
         "raw memory_write cannot safely program flash. Use flash_standalone or flash_load_in_session instead, " +
         "or set STMCP_ALLOW_FLASH_ADDRESS_WRITE=1 if you really mean a raw write.",
+      { address: addr, lengthBytes }
+    );
+  }
+  if (flashRegsRange && overlaps(flashRegsRange) && !security.allowFlashAddressWrite) {
+    throw new StmcpError(
+      "PERMISSION_DENIED",
+      `address range overlaps the flash controller registers (0x${flashRegsRange.start.toString(16)}-0x${flashRegsRange.end.toString(16)}), ` +
+        "which can erase flash or change option bytes. Set STMCP_ALLOW_FLASH_ADDRESS_WRITE=1 if you really mean it, " +
+        "or STMCP_FLASH_REGS_START/END if this chip has them elsewhere.",
       { address: addr, lengthBytes }
     );
   }
